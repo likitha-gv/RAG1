@@ -116,17 +116,14 @@ def simulate(cell: HHCell, protocol: Protocol, V0: float = -65.0,
     Starts from the steady state at V0 unless `init_values` ([V, m, h, n]) is given.
     """
     t = np.arange(0, protocol.t_n, protocol.delta_t)
-    # Q10 = 3 temperature scaling of the gating kinetics (not in the reference tutorial).
-    # At 6.3 degC phi == 1.0 exactly, so results equal the tutorial's.
-    phi = 3.0 ** ((protocol.temperature - 6.3) / 10.0)
     y0 = steady_state(V0) if init_values is None else init_values
 
     def derivatives(X, t):
         V, m, h, n = X
         dVdt = (protocol.I_inj(t, V) - I_Na(cell, V, m, h) - I_K(cell, V, n) - I_L(cell, V)) / cell.C_m
-        dmdt = phi * (alpha_m(V)*(1.0-m) - beta_m(V)*m)
-        dhdt = phi * (alpha_h(V)*(1.0-h) - beta_h(V)*h)
-        dndt = phi * (alpha_n(V)*(1.0-n) - beta_n(V)*n)
+        dmdt = (alpha_m(V)*(1.0-m) - beta_m(V)*m)
+        dhdt = (alpha_h(V)*(1.0-h) - beta_h(V)*h)
+        dndt = (alpha_n(V)*(1.0-n) - beta_n(V)*n)
         return dVdt, dmdt, dhdt, dndt
 
     # One call, as in the tutorial. tcrit stops the solver at each jump in the current;

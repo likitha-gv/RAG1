@@ -58,8 +58,7 @@
     "I_inj_amplitude": 10,
     "I_inj_delay": 50,
     "I_inj_duration": 100,
-    "t_n": 200,
-    "temperature": 6.3
+    "t_n": 200
   },
   "reported_outcomes": []
 }

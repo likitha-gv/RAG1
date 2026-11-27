@@ -61,8 +61,7 @@
     "vc_testVoltage": 10,
     "vc_returnVoltage": -65,
     "t_n": 50,
-    "delta_t": 0.0005,
-    "temperature": 6.3
+    "delta_t": 0.0005
   },
   "reported_outcomes": []
 }

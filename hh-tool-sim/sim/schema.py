@@ -56,7 +56,7 @@ class ProtocolBase(BaseModel):
 
     t_n: float = Field(gt=0, description="End of simulation (total length), ms")
     delta_t: float = Field(gt=0, description="Output sample interval, ms")
-    temperature: float = Field(6.3, description="Temperature, degC (HH kinetics are defined at 6.3)")
+    #temperature: float = Field(6.3, description="Temperature, degC (HH kinetics are defined at 6.3)")
 
 
 class CurrentClamp(ProtocolBase):
