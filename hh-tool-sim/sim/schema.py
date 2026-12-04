@@ -10,6 +10,8 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from sim.config import MAX_ABS_I_INJ, MAX_ABS_VOLTAGE, MAX_CONDUCTANCE, MAX_SAMPLES, MIN_PULSE_DURATION
+
 
 # --------------------------------------------------------------------------
 # Cell
@@ -18,16 +20,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class HHCell(BaseModel):
     """Classic Hodgkin-Huxley membrane patch. Defaults are the squid-axon values."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    # le=1000 on conductances: a sanity check against unit mistakes (e.g. S/m^2 vs mS/cm^2).
+    # Bounds are sanity checks against unit mistakes (e.g. S/m^2 vs mS/cm^2); see config.py.
     C_m: float = Field(1.0, gt=0, description="Membrane capacitance, uF/cm^2")
-    gmax_Na: float = Field(120.0, ge=0, le=1000, description="Max Na conductance, mS/cm^2")
-    gmax_K: float = Field(36.0, ge=0, le=1000, description="Max K conductance, mS/cm^2")
-    gmax_L: float = Field(0.3, ge=0, le=1000, description="Leak conductance, mS/cm^2")
-    E_Na: float = Field(50.0, description="Na reversal potential, mV")
-    E_K: float = Field(-77.0, description="K reversal potential, mV")
-    E_L: float = Field(-54.387, description="Leak reversal potential, mV")
+    gmax_Na: float = Field(120.0, ge=0, le=MAX_CONDUCTANCE, description="Max Na conductance, mS/cm^2")
+    gmax_K: float = Field(36.0, ge=0, le=MAX_CONDUCTANCE, description="Max K conductance, mS/cm^2")
+    gmax_L: float = Field(0.3, ge=0, le=MAX_CONDUCTANCE, description="Leak conductance, mS/cm^2")
+    E_Na: float = Field(50.0, ge=-MAX_ABS_VOLTAGE, le=MAX_ABS_VOLTAGE, description="Na reversal potential, mV")
+    E_K: float = Field(-77.0, ge=-MAX_ABS_VOLTAGE, le=MAX_ABS_VOLTAGE, description="K reversal potential, mV")
+    E_L: float = Field(-54.387, ge=-MAX_ABS_VOLTAGE, le=MAX_ABS_VOLTAGE, description="Leak reversal potential, mV")
 
 
 # Model unit for each HHCell field. Extracted values must arrive in exactly these units.
@@ -41,6 +43,14 @@ HH_UNITS = {
     "E_L": "mV",
 }
 
+# Model unit for each protocol field a typed request can set.
+PROTOCOL_UNITS = {
+    "I_inj_amplitude": "uA/cm^2",
+    "I_inj_delay": "ms",
+    "I_inj_duration": "ms",
+    "t_n": "ms",
+}
+
 
 # --------------------------------------------------------------------------
 # Protocols
@@ -52,21 +62,31 @@ HH_UNITS = {
 # --------------------------------------------------------------------------
 
 class ProtocolBase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     t_n: float = Field(gt=0, description="End of simulation (total length), ms")
     delta_t: float = Field(gt=0, description="Output sample interval, ms")
     #temperature: float = Field(6.3, description="Temperature, degC (HH kinetics are defined at 6.3)")
+
+    @model_validator(mode="after")
+    def _sample_count(self):
+        n = self.t_n / self.delta_t
+        if n > MAX_SAMPLES:
+            raise ValueError(f"t_n / delta_t = {n:.0f} samples exceeds the limit of {MAX_SAMPLES}")
+        return self
 
 
 class CurrentClamp(ProtocolBase):
     """Single rectangular current pulse."""
 
     kind: Literal["iclamp"]
+    # Defaults: the stage-1 test case (papers/hh1952_iclamp.json, test_equivalence.py).
+    # The tutorial's own defaults have amplitude 0 (no stimulus), so they aren't used.
+    t_n: float = Field(200.0, gt=0, description="End of simulation, ms")
     delta_t: float = Field(0.01, gt=0, description="Output sample interval, ms")
-    I_inj_amplitude: float = Field(description="Pulse amplitude, uA/cm^2")
-    I_inj_delay: float = Field(ge=0, description="Pulse start, ms")
-    I_inj_duration: float = Field(ge=0, description="Pulse width, ms")
+    I_inj_amplitude: float = Field(10.0, ge=-MAX_ABS_I_INJ, le=MAX_ABS_I_INJ, description="Pulse amplitude, uA/cm^2")
+    I_inj_delay: float = Field(50.0, ge=0, description="Pulse start, ms")
+    I_inj_duration: float = Field(100.0, ge=MIN_PULSE_DURATION, description="Pulse width, ms")
 
     @model_validator(mode="after")
     def _delay_before_t_n(self):
@@ -188,7 +208,7 @@ def to_hh_cell(extraction: PaperExtraction) -> tuple[HHCell, list[str]]:
         confirmation, rather than silently using squid values. The returned
         list makes the fallback visible but does not prevent it.
     """
-    unknown = set(extraction.cell) - set(HHCell.model_fields) # Lists all parameters that fall back to default 
+    unknown = set(extraction.cell) - set(HHCell.model_fields) # List the default parameters 
     if unknown:
         raise ValueError(f"Unknown HHCell field(s) in extraction: {sorted(unknown)}")
 

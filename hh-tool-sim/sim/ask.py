@@ -1,0 +1,168 @@
+"""Chat loop (stage 2): the LLM can call one tool, run_hh_simulation.
+
+The cell always uses the HH 1952 squid-axon defaults from schema.py; only the user's
+request changes the protocol or the conductances. No papers yet (stage 3).
+
+Usage (from hh-tool-sim/, Ollama running):  python -m sim.ask
+"""
+
+import json
+from typing import Literal
+
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
+from langchain_ollama import ChatOllama
+from pydantic import ValidationError
+
+from sim.analysis import summarise
+from sim.hh import simulate
+from sim.schema import CurrentClamp, HHCell, VoltageClamp
+
+LLM_MODEL = "qwen3:4b-instruct"  # non-thinking; see root CLAUDE.md
+
+SYSTEM_PROMPT = """You help a researcher run Hodgkin-Huxley simulations.
+- When they ask for a simulation, call run_hh_simulation.
+- Pass only values the user stated. Leave everything else out: unstated values have sensible defaults, so never ask the user for them.
+- Only ask a question if the request does not have a default, e.g. a number with no unit.
+- When talking to the user, say "current clamp" and "voltage clamp", never "iclamp" or "vclamp". Use plain names for parameters too (e.g. "pulse duration", "potassium conductance"), not argument names like I_inj_duration or gmax_K.
+- Units: values passed to the tool must be in the units given in the tool description.
+  - If the user's unit differs only by a prefix (e.g. V to mV, s to ms, S/cm^2 to mS/cm^2,
+    nA/cm^2 to uA/cm^2), convert it, and in your reply state each conversion, e.g. "0.01 V = 10 mV".
+  - "mho" is the old name for siemens (used by Hodgkin and Huxley), so mmho/cm^2 = mS/cm^2:
+    pass the number unchanged and say so, e.g. "36 mmho/cm^2 = 36 mS/cm^2". Other prefixes
+    convert as above, e.g. 0.036 mho/cm^2 = 36 mS/cm^2.
+  - If the user gives a total current (nA, pA) or total conductance (nS), do not convert:
+    the model uses values per cm^2 of membrane, so converting needs the cell's membrane area.
+    Explain this briefly and ask for the value per cm^2 or the membrane area.
+- Parameters from specific papers are not supported yet. If asked, say the simulation uses the classic HH 1952 values.
+- After the tool returns, explain the result in 2-4 sentences, using only numbers from the tool output.
+
+Reading a current clamp result ("output summary"):
+- It is split into three time windows: before_pulse, during_pulse and after_pulse. Each has its own spike count and rate. Never add them up or report one window's numbers as another's.
+- The effect of the pulse is during_pulse compared with before_pulse.
+- If before_pulse has spikes, the cell fired with no stimulus. Say so first, and do not say the pulse caused those spikes.
+- V_just_before_pulse_mV is the resting potential only if before_pulse has 0 spikes. Otherwise do not call it a resting potential.
+- If after_pulse has spikes, the cell kept firing after the stimulus ended. Say so.
+- If the user changed a cell parameter (see set_by_user), relate the result to that change."""
+
+
+@tool(parse_docstring=True)
+def run_hh_simulation(
+    mode: Literal["iclamp", "vclamp"],
+    I_inj_amplitude: float | None = None,
+    I_inj_delay: float | None = None,
+    I_inj_duration: float | None = None,
+    vc_condVoltage: float | None = None,
+    vc_testVoltage: float | None = None,
+    vc_returnVoltage: float | None = None,
+    vc_delay: float | None = None,
+    vc_duration: float | None = None,
+    t_n: float | None = None,
+    gmax_Na: float | None = None,
+    gmax_K: float | None = None,
+    gmax_L: float | None = None,
+) -> str:
+    """Simulate a classic Hodgkin-Huxley squid giant axon membrane patch (HH 1952 parameters).
+
+    Current clamp ("iclamp"): inject a current pulse and record how the membrane voltage
+    responds (spikes, firing rate). Voltage clamp ("vclamp"): hold the voltage at set levels
+    and record the sodium and potassium currents.
+
+    Args:
+        mode: "iclamp" to inject current, "vclamp" to hold or step the voltage.
+        I_inj_amplitude: iclamp only. Pulse amplitude, uA/cm^2.
+        I_inj_delay: iclamp only. When the pulse starts, ms.
+        I_inj_duration: iclamp only. How long the pulse lasts, ms.
+        vc_condVoltage: vclamp only. Holding voltage before the step, mV.
+        vc_testVoltage: vclamp only. Voltage during the step, mV.
+        vc_returnVoltage: vclamp only. Voltage after the step, mV.
+        vc_delay: vclamp only. When the step starts, ms.
+        vc_duration: vclamp only. How long the step lasts, ms.
+        t_n: Total simulated time, ms.
+        gmax_Na: Maximum sodium conductance, mS/cm^2.
+        gmax_K: Maximum potassium conductance, mS/cm^2.
+        gmax_L: Leak conductance, mS/cm^2.
+    """
+    # Locals() here is the arguments passed (either cell conventions or experiment conventions). None = the user didn't say.
+    given = {k: v for k, v in locals().items() if v is not None and k != "mode"}
+
+    cell_args = {k: given[k] for k in given.keys() & HHCell.model_fields.keys()}
+    protocol_args = {k: v for k, v in given.items() if k not in cell_args}
+    Protocol = CurrentClamp if mode == "iclamp" else VoltageClamp
+
+    # Pydantic validates here; anything not given takes the schema defaults.
+    # A field from the other mode is rejected by extra="forbid".
+    try:
+        cell = HHCell(**cell_args)
+        protocol = Protocol(kind=mode, **protocol_args)
+        summary = summarise(simulate(cell, protocol), protocol)
+    except (ValueError, RuntimeError) as e:  # ValidationError is a ValueError
+        return f"Error: {e}"
+
+    all_fields = [*HHCell.model_fields, *(f for f in Protocol.model_fields if f != "kind")]
+    return json.dumps({
+        "mode": mode,
+        "set_by_user": given,
+        "defaulted": [f for f in all_fields if f not in given],
+        "cell": cell.model_dump(),
+        "protocol": protocol.model_dump(),
+        "output summary": summary,
+    }, indent=2)
+
+
+TOOLS = {run_hh_simulation.name: run_hh_simulation}
+
+
+def handle(text: str, llm, messages: list) -> None:
+    """One user message: the model answers in text, or calls the tool and then explains the result.
+
+    `messages` is the whole conversation so far; this appends to it, so follow-ups
+    ("can you convert it") see the earlier turns.
+    """
+    messages.append(HumanMessage(text))
+    ai = llm.invoke(messages)
+    messages.append(ai)
+    if not ai.tool_calls:  # no simulation: a question, a unit query, a paper request
+        print(ai.content)
+        return
+
+    for call in ai.tool_calls:  # call = {"name", "args", "id"}
+        print(f"\nTool call: {call['name']}({call['args']})")
+        try:
+            result = TOOLS[call["name"]].invoke(call["args"])
+        except ValidationError as e:  # bad types or mode, caught before the tool ran
+            result = f"Error: invalid tool arguments: {e}"
+        print(result)  # the facts, printed by Python
+        messages.append(ToolMessage(result, tool_call_id=call["id"]))
+
+    final = llm.invoke(messages)  # the model's interpretation
+    messages.append(final)
+    print("\n" + final.content)
+
+
+def main():
+    # num_ctx: Ollama picks its default context window from available memory (4096 tokens on
+    # this 16 GB machine according to ollama). Each simulation turn is ~700 tokens (the tool result alone is ~500),
+    # so 4096 fits only ~4 simulations. 
+    llm = ChatOllama(model=LLM_MODEL, reasoning=False, temperature=0, num_ctx=4096).bind_tools(
+        [run_hh_simulation]
+    )
+    messages = [SystemMessage(SYSTEM_PROMPT)]  # one conversation for the whole session
+    while True:
+        try:
+            text = input("\nRequest, quit, or reset: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if text.lower() in ("quit", "exit"):
+            break
+        if text.lower() == "reset": # use to switch to an unrelated simulation/when exceeding context window and model starts ignoring system prompt
+            del messages[1:] # keep system prompt only
+            print("Conversation reset.")
+            continue 
+        if text:
+            handle(text, llm, messages)
+
+
+if __name__ == "__main__":
+    main()
