@@ -32,3 +32,4 @@ tests/results.jsonl
 
 # HH tool
 hh_py_v.dat
+hh-tool-sim/outputs/

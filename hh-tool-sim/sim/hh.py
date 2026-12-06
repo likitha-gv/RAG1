@@ -16,7 +16,6 @@ from sim.schema import HHCell, Protocol
 # Rate functions (1/ms), copied exactly from the OpenWorm Hodgkin-Huxley tutorial
 # (reference/HodgkinHuxley.py). Modern convention: rest near -65 mV.
 # Note alpha_m and alpha_n are 0/0 at exactly V = -40 and V = -55 mV, as in the tutorial.
-# Added temperature term when computing dx/dt later on to scale rate functions. Original tutorial doesn't implement this, assumes default.
 
 def alpha_m(V):
     return 0.1*(V+40.0)/(1.0 - np.exp(-(V+40.0) / 10.0))

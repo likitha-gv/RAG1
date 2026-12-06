@@ -7,7 +7,12 @@ Usage (from hh-tool-sim/, Ollama running):  python -m sim.ask
 """
 
 import json
+import subprocess
+from datetime import datetime
+from pathlib import Path
 from typing import Literal
+
+import matplotlib.pyplot as plt
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
@@ -16,14 +21,16 @@ from pydantic import ValidationError
 
 from sim.analysis import summarise
 from sim.hh import simulate
+from sim.plot import plot
 from sim.schema import CurrentClamp, HHCell, VoltageClamp
 
 LLM_MODEL = "qwen3:4b-instruct"  # non-thinking; see root CLAUDE.md
+PLOT_DIR = Path(__file__).resolve().parent.parent / "outputs"  # hh-tool-sim/outputs/
 
 SYSTEM_PROMPT = """You help a researcher run Hodgkin-Huxley simulations.
 - When they ask for a simulation, call run_hh_simulation.
-- Pass only values the user stated. Leave everything else out: unstated values have sensible defaults, so never ask the user for them.
-- Only ask a question if the request does not have a default, e.g. a number with no unit.
+- Pass only values the user stated. Leave everything else out. The tool fills in unstated values itself, so never ask the user for them, and never guess or state what they will be. If asked, say the result will list the values used.
+- Only ask a question when a value the user gave cannot be used as it is: a number with no unit, an unclear unit, or something that is not a number (e.g. "1o"). Once that is cleared up, run the simulation straight away without asking about anything else.
 - When talking to the user, say "current clamp" and "voltage clamp", never "iclamp" or "vclamp". Use plain names for parameters too (e.g. "pulse duration", "potassium conductance"), not argument names like I_inj_duration or gmax_K.
 - Units: values passed to the tool must be in the units given in the tool description.
   - If the user's unit differs only by a prefix (e.g. V to mV, s to ms, S/cm^2 to mS/cm^2,
@@ -95,9 +102,21 @@ def run_hh_simulation(
     try:
         cell = HHCell(**cell_args)
         protocol = Protocol(kind=mode, **protocol_args)
-        summary = summarise(simulate(cell, protocol), protocol)
+        trace = simulate(cell, protocol)
+        summary = summarise(trace, protocol)
     except (ValueError, RuntimeError) as e:  # ValidationError is a ValueError
         return f"Error: {e}"
+
+    # Plot for the user, not the model: the path is printed, not added to the tool result.
+    # Outside the try so a plotting error isn't reported to the model as a simulation error.
+    PLOT_DIR.mkdir(exist_ok=True)
+    path = PLOT_DIR / f"{datetime.now():%Y-%m-%d_%H%M%S}_{mode}.png"
+    fig = plot(trace, cell, title=f"{mode}  {given}")  # title records the values the user set
+    fig.savefig(path, dpi=150)
+    plt.close(fig)  # free the figure; otherwise they pile up over a session
+    # `open` is macOS only (opens in Preview without blocking). Linux: xdg-open; Windows: os.startfile.
+    subprocess.run(["open", path])
+    print(f"Plot saved: {path}")
 
     all_fields = [*HHCell.model_fields, *(f for f in Protocol.model_fields if f != "kind")]
     return json.dumps({
