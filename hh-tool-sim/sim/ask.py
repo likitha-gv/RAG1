@@ -22,26 +22,27 @@ from pydantic import ValidationError
 from sim.analysis import summarise
 from sim.hh import simulate
 from sim.plot import plot
-from sim.schema import CurrentClamp, HHCell, VoltageClamp
+from sim.schema import HH_UNITS, CurrentClamp, HHCell, VoltageClamp
 
 LLM_MODEL = "qwen3:4b-instruct"  # non-thinking; see root CLAUDE.md
+PAPER_DIR = Path(__file__).resolve().parent.parent / "papers"  # hh-tool-sim/papers/
+PAPERS = sorted(p.stem for p in PAPER_DIR.glob("*.json"))  # names the model may pass as `paper`
 PLOT_DIR = Path(__file__).resolve().parent.parent / "outputs"  # hh-tool-sim/outputs/
 
-SYSTEM_PROMPT = """You help a researcher run Hodgkin-Huxley simulations.
+SYSTEM_PROMPT = f"""You help a researcher run Hodgkin-Huxley simulations.
 - When they ask for a simulation, call run_hh_simulation.
+- Available papers: {', '.join(PAPERS)}. If the user names one, set the paper argument to that name.
 - Pass only values the user stated. Leave everything else out. The tool fills in unstated values itself, so never ask the user for them, and never guess or state what they will be. If asked, say the result will list the values used.
 - Only ask a question when a value the user gave cannot be used as it is: a number with no unit, an unclear unit, or something that is not a number (e.g. "1o"). Once that is cleared up, run the simulation straight away without asking about anything else.
 - When talking to the user, say "current clamp" and "voltage clamp", never "iclamp" or "vclamp". Use plain names for parameters too (e.g. "pulse duration", "potassium conductance"), not argument names like I_inj_duration or gmax_K.
 - Units: values passed to the tool must be in the units given in the tool description.
   - If the user's unit differs only by a prefix (e.g. V to mV, s to ms, S/cm^2 to mS/cm^2,
     nA/cm^2 to uA/cm^2), convert it, and in your reply state each conversion, e.g. "0.01 V = 10 mV".
-  - "mho" is the old name for siemens (used by Hodgkin and Huxley), so mmho/cm^2 = mS/cm^2:
-    pass the number unchanged and say so, e.g. "36 mmho/cm^2 = 36 mS/cm^2". Other prefixes
+  - mmho/cm^2 = mS/cm^2: pass the number unchanged and say so, e.g. "36 mmho/cm^2 = 36 mS/cm^2". Other prefixes
     convert as above, e.g. 0.036 mho/cm^2 = 36 mS/cm^2.
   - If the user gives a total current (nA, pA) or total conductance (nS), do not convert:
     the model uses values per cm^2 of membrane, so converting needs the cell's membrane area.
     Explain this briefly and ask for the value per cm^2 or the membrane area.
-- Parameters from specific papers are not supported yet. If asked, say the simulation uses the classic HH 1952 values.
 - After the tool returns, explain the result in 2-4 sentences, using only numbers from the tool output.
 
 Reading a current clamp result ("output summary"):
@@ -56,6 +57,7 @@ Reading a current clamp result ("output summary"):
 @tool(parse_docstring=True)
 def run_hh_simulation(
     mode: Literal["iclamp", "vclamp"],
+    paper: Literal[tuple(PAPERS)] = None,  # type: ignore,
     I_inj_amplitude: float | None = None,
     I_inj_delay: float | None = None,
     I_inj_duration: float | None = None,
@@ -77,6 +79,7 @@ def run_hh_simulation(
 
     Args:
         mode: "iclamp" to inject current, "vclamp" to hold or step the voltage.
+        paper: Name of the paper whose parameters to use, only if the user named one. Values the user states override the paper's.
         I_inj_amplitude: iclamp only. Pulse amplitude, uA/cm^2.
         I_inj_delay: iclamp only. When the pulse starts, ms.
         I_inj_duration: iclamp only. How long the pulse lasts, ms.
@@ -91,10 +94,24 @@ def run_hh_simulation(
         gmax_L: Leak conductance, mS/cm^2.
     """
     # Locals() here is the arguments passed (either cell conventions or experiment conventions). None = the user didn't say.
-    given = {k: v for k, v in locals().items() if v is not None and k != "mode"}
+    given = {k: v for k, v in locals().items() if v is not None and k not in ("mode", "paper")}
 
-    cell_args = {k: given[k] for k in given.keys() & HHCell.model_fields.keys()}
-    protocol_args = {k: v for k, v in given.items() if k not in cell_args}
+    # Paper values (if a paper was named) sit under the user's: user > paper > schema default.
+    # The paper's protocol is used only if it is the same mode as the request.
+    from_paper = {}
+    if paper:
+        data = json.loads((PAPER_DIR / f"{paper}.json").read_text())
+        for name, ev in data["cell"].items():
+            if name in HH_UNITS and ev["unit"] != HH_UNITS[name]:  # unit conversion should happen BEFORE filling in json schema, this is just a check
+                return f"Error: {paper}: {name} is in '{ev['unit']}', the model needs '{HH_UNITS[name]}'"
+            from_paper[name] = ev["value"]
+        if data["protocol"]["kind"] == mode:
+            from_paper |= {k: v for k, v in data["protocol"].items() if k != "kind"}
+    from_paper = {k: v for k, v in from_paper.items() if k not in given}  # drop those the user overrode
+    merged = {**from_paper, **given}
+
+    cell_args = {k: merged[k] for k in merged.keys() & HHCell.model_fields.keys()}
+    protocol_args = {k: v for k, v in merged.items() if k not in cell_args}
     Protocol = CurrentClamp if mode == "iclamp" else VoltageClamp
 
     # Pydantic validates here; anything not given takes the schema defaults.
@@ -122,7 +139,8 @@ def run_hh_simulation(
     return json.dumps({
         "mode": mode,
         "set_by_user": given,
-        "defaulted": [f for f in all_fields if f not in given],
+        "from_paper": {"paper": paper, "values": from_paper} if paper else None,
+        "defaulted": [f for f in all_fields if f not in merged],
         "cell": cell.model_dump(),
         "protocol": protocol.model_dump(),
         "output summary": summary,
