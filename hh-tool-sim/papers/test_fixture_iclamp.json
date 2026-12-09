@@ -56,9 +56,9 @@
   "protocol": {
     "kind": "iclamp",
     "I_inj_amplitude": 7,
-    "I_inj_delay": 50,
+    "I_inj_delay": 100,
     "I_inj_duration": 100,
-    "t_n": 200
+    "t_n": 450
   },
   "reported_outcomes": []
 }

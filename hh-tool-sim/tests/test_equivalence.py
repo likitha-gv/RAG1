@@ -22,8 +22,8 @@ INIT = [-64.99584, 0.05296, 0.59590, 0.31773]
 
 CASES = {
     "iclamp": (
-        dict(I_inj_amplitude=10, I_inj_delay=50, I_inj_duration=100, t_n=200, delta_t=0.01),
-        CurrentClamp(kind="iclamp", I_inj_amplitude=10, I_inj_delay=50, I_inj_duration=100, t_n=200),
+        dict(I_inj_amplitude=10, I_inj_delay=100, I_inj_duration=100, t_n=450, delta_t=0.01),
+        CurrentClamp(kind="iclamp"),  # the schema defaults must be this same run
     ),
     "vclamp": (
         dict(runMode="vclamp", t_n=50, delta_t=0.0005),
@@ -59,7 +59,7 @@ def test_injected_current_match():
     ic = CASES["iclamp"][1]
     vc_ref = HodgkinHuxley(**CASES["vclamp"][0])
     vc = CASES["vclamp"][1]
-    for t in [0, 49.99, 50, 50.01, 100, 149.99, 150, 150.01, 199]:
+    for t in [0, 99.99, 100, 100.01, 150, 199.99, 200, 200.01, 449]:
         assert ic.I_inj(t, -60.0) == ic_ref.I_inj(t) #dummy voltage, ignored in current clamp
     for t in [0, 9.999, 10, 10.001, 25, 39.999, 40, 40.001, 49]:
         for V in [-70.0, -65.0, 0.0, 10.0]:

@@ -23,6 +23,7 @@ venv/
 
 # Claude
 CLAUDE.md
+.claude/
 
 # Changelog
 CHANGELOG.md

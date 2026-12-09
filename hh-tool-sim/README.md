@@ -1,15 +1,6 @@
 # HH simulator
 
-Simulates a classic Hodgkin-Huxley cell from a paper-extraction JSON file. Needs `numpy`, `scipy`, `pydantic` (v2). Run from `hh-tool-sim/`:
-
-```
-python -m sim.run papers/hh1952_iclamp.json     # current clamp
-python -m sim.run papers/hh1952_vclamp.json     # voltage clamp
-python -m sim.run papers/hh1952_iclamp.json --no-plot   # JSON only, no plot window
-python -m pytest tests                          # tests
-```
-
-Prints the cell and protocol used, any defaulted parameters, a summary and a comparison with reported outcomes, then opens a plot with the tutorial's five default panels (injected current, gating variables, conductance densities, ionic currents, membrane voltage; close the window to exit). Needs `matplotlib` for the plot and for the tests (the reference file imports it). `reference/HodgkinHuxley.py` is the OpenWorm tutorial that `tests/test_equivalence.py` checks the simulator against. Its own plotting is commented out, so running it directly shows nothing.
+A classic Hodgkin-Huxley simulator that an LLM can run from a user's request (and, from stage 3, from a paper's parameters). The main entry point is `sim.ask`; the stage 1 command-line runner is described at the bottom. Needs `numpy`, `scipy`, `pydantic` (v2) and `matplotlib`. Run everything from `hh-tool-sim/`.
 
 ## Natural-language requests (stage 2)
 
@@ -29,5 +20,26 @@ Each simulation also saves a trace plot to `outputs/` (git-ignored), named by da
 
 - **Parameters:** each value comes from the first of these that has it: **what the user said > the paper named in the request > the HH 1952 squid-axon defaults** in `sim/schema.py` (`HHCell`, `CurrentClamp`, `VoltageClamp`).
 - **Papers:** if the request names a paper (e.g. "run the experiment from hh1952_iclamp"), the tool reads `papers/<name>.json` and takes its cell values and, if the paper's protocol is the same mode as the request (current or voltage clamp), its protocol values. Values the user states override the paper's. The result lists them separately: `set_by_user`, `from_paper` and `defaulted`. The model can only name papers that have a JSON file in `papers/`. A paper value in a different unit from the model's is rejected (no conversion yet). Not yet done: a start from the cell's own resting potential (it always starts at -65 mV's steady state), a table with each value's location in the paper, and comparing several papers.
+- **Total time:** a current pulse must end within the simulation. If you don't give a total time and the default (or the paper's) would cut the pulse off, it is extended to 50 ms after the pulse and listed under `computed`. A total time you give that cuts the pulse off is an error.
 - **Units:** the tool takes current in uA/cm^2, times in ms, conductances in mS/cm^2 and voltages in mV. These are per cm^2 of membrane, so a total current (nA) or conductance (nS) can't be converted without the cell's membrane area.
 - **Memory:** the conversation is kept for the whole session, so follow-ups work. The context window is set explicitly in `sim/ask.py` (`num_ctx` = 4096, which is also Ollama's default on a 16 GB machine), which fits about 4 simulations. When the conversation outgrows it, Ollama silently drops the oldest messages, including the system prompt, so the model stops following its rules. If that happens, type `reset`.
+
+## Tests
+
+```
+python -m pytest tests
+```
+
+`reference/HodgkinHuxley.py` is the OpenWorm tutorial that `tests/test_equivalence.py` checks the simulator against. Its own plotting is commented out, so running it directly shows nothing.
+
+## Stage 1: running a paper JSON from the command line (obsolete)
+
+This was the first stage, built to test the simulator on its own, with no LLM. Everything is now built primarily for `sim.ask`, so `sim/run.py` is no longer developed or tested.
+
+```
+python -m sim.run papers/hh1952_iclamp.json     # current clamp
+python -m sim.run papers/hh1952_vclamp.json     # voltage clamp
+python -m sim.run papers/hh1952_iclamp.json --no-plot   # JSON only, no plot window
+```
+
+Prints the cell and protocol used, any defaulted parameters, a summary and a comparison with reported outcomes, then opens a plot with the tutorial's five default panels (injected current, gating variables, conductance densities, ionic currents, membrane voltage; close the window to exit).

@@ -1,7 +1,7 @@
-"""Chat loop (stage 2): the LLM can call one tool, run_hh_simulation.
+"""Chat loop (stage 3): the LLM can call one tool, run_hh_simulation.
 
-The cell always uses the HH 1952 squid-axon defaults from schema.py; only the user's
-request changes the protocol or the conductances. No papers yet (stage 3).
+Each cell and protocol value comes from the user, else the named paper (papers/*.json),
+else the HH 1952 squid-axon defaults in schema.py.
 
 Usage (from hh-tool-sim/, Ollama running):  python -m sim.ask
 """
@@ -28,6 +28,7 @@ LLM_MODEL = "qwen3:4b-instruct"  # non-thinking; see root CLAUDE.md
 PAPER_DIR = Path(__file__).resolve().parent.parent / "papers"  # hh-tool-sim/papers/
 PAPERS = sorted(p.stem for p in PAPER_DIR.glob("*.json"))  # names the model may pass as `paper`
 PLOT_DIR = Path(__file__).resolve().parent.parent / "outputs"  # hh-tool-sim/outputs/
+T_N_TAIL = 50.0  # ms simulated after a pulse that would not otherwise fit (project choice)
 
 SYSTEM_PROMPT = f"""You help a researcher run Hodgkin-Huxley simulations.
 - When they ask for a simulation, call run_hh_simulation.
@@ -46,7 +47,8 @@ SYSTEM_PROMPT = f"""You help a researcher run Hodgkin-Huxley simulations.
 - After the tool returns, explain the result in 2-4 sentences, using only numbers from the tool output.
 
 Reading a current clamp result ("output summary"):
-- It is split into three time windows: before_pulse, during_pulse and after_pulse. Each has its own spike count and rate. Never add them up or report one window's numbers as another's.
+- It is split into three time windows: before_pulse, during_pulse and after_pulse. Each has its own spike count, mean rate (spikes divided by window length), mean_isi_ms (average time between spikes) and peak voltage. Never add them up or report one window's numbers as another's.
+- mean_isi_ms is null when a window has fewer than 2 spikes. That does not mean the cell was silent: check the spike count.
 - The effect of the pulse is during_pulse compared with before_pulse.
 - If before_pulse has spikes, the cell fired with no stimulus. Say so first, and do not say the pulse caused those spikes.
 - V_just_before_pulse_mV is the resting potential only if before_pulse has 0 spikes. Otherwise do not call it a resting potential.
@@ -71,7 +73,7 @@ def run_hh_simulation(
     gmax_K: float | None = None,
     gmax_L: float | None = None,
 ) -> str:
-    """Simulate a classic Hodgkin-Huxley squid giant axon membrane patch (HH 1952 parameters).
+    """Simulate a classic Hodgkin-Huxley squid giant axon membrane patch (HH 1952 model; values from the user, a named paper or HH 1952 defaults).
 
     Current clamp ("iclamp"): inject a current pulse and record how the membrane voltage
     responds (spikes, firing rate). Voltage clamp ("vclamp"): hold the voltage at set levels
@@ -102,7 +104,9 @@ def run_hh_simulation(
     if paper:
         data = json.loads((PAPER_DIR / f"{paper}.json").read_text())
         for name, ev in data["cell"].items():
-            if name in HH_UNITS and ev["unit"] != HH_UNITS[name]:  # unit conversion should happen BEFORE filling in json schema, this is just a check
+            if ev.get("status") == "defaulted":  # json says the paper didn't give this value: listed as default
+                continue
+            if name in HH_UNITS and ev["unit"] != HH_UNITS[name]:  # unit conversion should happen BEFORE filling in json schema (this is an extra check)
                 return f"Error: {paper}: {name} is in '{ev['unit']}', the model needs '{HH_UNITS[name]}'"
             from_paper[name] = ev["value"]
         if data["protocol"]["kind"] == mode:
@@ -116,8 +120,18 @@ def run_hh_simulation(
 
     # Pydantic validates here; anything not given takes the schema defaults.
     # A field from the other mode is rejected by extra="forbid".
+    computed = []  # values the tool worked out itself
     try:
         cell = HHCell(**cell_args)
+        # Unless the user set the total time, lengthen one that would cut the pulse off.
+        if mode == "iclamp" and "t_n" not in given:
+            fields = CurrentClamp.model_fields
+            delay, duration, t_n = (protocol_args.get(k, fields[k].default)
+                                    for k in ("I_inj_delay", "I_inj_duration", "t_n"))
+            if delay + duration > t_n:
+                protocol_args["t_n"] = delay + duration + T_N_TAIL
+                from_paper.pop("t_n", None)  # the paper's value was not used
+                computed.append("t_n")
         protocol = Protocol(kind=mode, **protocol_args)
         trace = simulate(cell, protocol)
         summary = summarise(trace, protocol)
@@ -140,7 +154,8 @@ def run_hh_simulation(
         "mode": mode,
         "set_by_user": given,
         "from_paper": {"paper": paper, "values": from_paper} if paper else None,
-        "defaulted": [f for f in all_fields if f not in merged],
+        "computed": computed,
+        "defaulted": [f for f in all_fields if f not in merged and f not in computed],
         "cell": cell.model_dump(),
         "protocol": protocol.model_dump(),
         "output summary": summary,
@@ -153,7 +168,7 @@ TOOLS = {run_hh_simulation.name: run_hh_simulation}
 def handle(text: str, llm, messages: list) -> None:
     """One user message: the model answers in text, or calls the tool and then explains the result.
 
-    `messages` is the whole conversation so far; this appends to it, so follow-ups
+    `messages` is the whole conversation so far; this appends to it, follow-ups
     ("can you convert it") see the earlier turns.
     """
     messages.append(HumanMessage(text))
@@ -193,7 +208,7 @@ def main():
             break
         if text.lower() in ("quit", "exit"):
             break
-        if text.lower() == "reset": # use to switch to an unrelated simulation/when exceeding context window and model starts ignoring system prompt
+        if text.lower() == "reset": # use to switch to an unrelated simulation / when exceeding context window and model starts ignoring system prompt
             del messages[1:] # keep system prompt only
             print("Conversation reset.")
             continue 

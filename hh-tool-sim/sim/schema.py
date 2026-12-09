@@ -10,7 +10,30 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from sim.config import MAX_ABS_I_INJ, MAX_ABS_VOLTAGE, MAX_CONDUCTANCE, MAX_SAMPLES, MIN_PULSE_DURATION
+
+# --------------------------------------------------------------------------
+# Limits
+#
+# PROVISIONAL PROJECT CHOICES, not literature values. They catch unit mistakes
+# and runaway requests; change them if a real case needs it.
+# --------------------------------------------------------------------------
+
+# uA/cm^2. The HH spike threshold is ~2-7 uA/cm^2 and the tutorial uses 10, so
+# 1000 is already extreme; larger values are almost certainly a unit mistake.
+MAX_ABS_I_INJ = 1000.0
+
+# mV. Applies to reversal potentials (not yet to voltage-clamp targets).
+# Physiological values are within about +/-150 mV.
+MAX_ABS_VOLTAGE = 200.0
+
+# mS/cm^2. Squid gmax_Na is 120; above 1000 is likely S/m^2 vs mS/cm^2 confusion.
+MAX_CONDUCTANCE = 1000.0
+
+# ms. Pulse durations of 0 and 0.001 ms crashed the solver; 0.01 ms ran.
+MIN_PULSE_DURATION = 0.01
+
+# Samples (t_n / delta_t). Keeps run time and memory bounded (~2e6 x 9 arrays).
+MAX_SAMPLES = 2_000_000
 
 
 # --------------------------------------------------------------------------
@@ -22,7 +45,7 @@ class HHCell(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    # Bounds are sanity checks against unit mistakes (e.g. S/m^2 vs mS/cm^2); see config.py.
+    # Bounds are sanity checks against unit mistakes (e.g. S/m^2 vs mS/cm^2); see Limits above.
     C_m: float = Field(1.0, gt=0, description="Membrane capacitance, uF/cm^2")
     gmax_Na: float = Field(120.0, ge=0, le=MAX_CONDUCTANCE, description="Max Na conductance, mS/cm^2")
     gmax_K: float = Field(36.0, ge=0, le=MAX_CONDUCTANCE, description="Max K conductance, mS/cm^2")
@@ -80,18 +103,23 @@ class CurrentClamp(ProtocolBase):
     """Single rectangular current pulse."""
 
     kind: Literal["iclamp"]
-    # Defaults: the stage-1 test case (papers/hh1952_iclamp.json, test_equivalence.py).
-    # The tutorial's own defaults have amplitude 0 (no stimulus), so they aren't used.
-    t_n: float = Field(200.0, gt=0, description="End of simulation, ms")
+    # Defaults: the tutorial's script run (its __main__), first pulse only. Its second,
+    # demonstration pulse (35 uA/cm^2, 300-400 ms) is not included. The tutorial's
+    # __init__ defaults have amplitude 0 (no stimulus), so they aren't used.
+    t_n: float = Field(450.0, gt=0, description="End of simulation, ms")
     delta_t: float = Field(0.01, gt=0, description="Output sample interval, ms")
     I_inj_amplitude: float = Field(10.0, ge=-MAX_ABS_I_INJ, le=MAX_ABS_I_INJ, description="Pulse amplitude, uA/cm^2")
-    I_inj_delay: float = Field(50.0, ge=0, description="Pulse start, ms")
+    I_inj_delay: float = Field(100.0, ge=0, description="Pulse start, ms")
     I_inj_duration: float = Field(100.0, ge=MIN_PULSE_DURATION, description="Pulse width, ms")
 
     @model_validator(mode="after")
-    def _delay_before_t_n(self):
-        if self.I_inj_delay >= self.t_n:
-            raise ValueError(f"I_inj_delay ({self.I_inj_delay}) must be < t_n ({self.t_n})")
+    def _pulse_fits(self):
+        # A cut-off pulse would give a wrong firing rate (spikes counted up to t_n, divided
+        # by the full pulse width).
+        end = self.I_inj_delay + self.I_inj_duration
+        if end > self.t_n:
+            raise ValueError(f"pulse ends at {end} ms, after the simulation stops (t_n = {self.t_n} ms). "
+                             f"Increase the total time to at least {end} ms.")
         return self
 
     def I_inj(self, t, V):

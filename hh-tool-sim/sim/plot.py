@@ -27,23 +27,27 @@ def plot(trace: Trace, cell: HHCell, title: str = ""):
     ax_inj.set_ylabel(r"$I_{inj}$ ($\mu A/cm^2$)")
     ax_inj.set_title(title)
 
+    # gating variables (direct)
     ax_gate.plot(trace.t, trace.m, "r", label="$m$")
     ax_gate.plot(trace.t, trace.h, "g", label="$h$")
     ax_gate.plot(trace.t, trace.n, "b", label="$n$")
     ax_gate.set_ylabel("Gating variable")
     ax_gate.legend(loc="upper right")
 
+    # conductance densities (computed at plot time)
     ax_g.plot(trace.t, cell.gmax_Na * trace.m**3 * trace.h, "c", label=r"$g_{Na}$")
     ax_g.plot(trace.t, cell.gmax_K * trace.n**4, "y", label=r"$g_{K}$")
     ax_g.set_ylabel(r"Cond dens ($mS/cm^2$)")
     ax_g.legend(loc="upper right")
 
+    # ionic currents (direct)
     ax_cur.plot(trace.t, trace.I_Na, "c", label=r"$I_{Na}$")
     ax_cur.plot(trace.t, trace.I_K, "y", label=r"$I_{K}$")
     ax_cur.plot(trace.t, trace.I_L, "m", label=r"$I_{L}$")
     ax_cur.set_ylabel(r"Curr dens ($\mu A/cm^2$)")
     ax_cur.legend(loc="upper right")
 
+    # membrane voltage (direct)
     ax_v.plot(trace.t, trace.V, "k")
     ax_v.set_ylabel(r"$V_{m}$ (mV)")
     ax_v.set_xlabel("Time (ms)")
