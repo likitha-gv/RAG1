@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-
+import pint 
 # --------------------------------------------------------------------------
 # Limits
 #
@@ -55,25 +55,13 @@ class HHCell(BaseModel):
     E_L: float = Field(-54.387, ge=-MAX_ABS_VOLTAGE, le=MAX_ABS_VOLTAGE, description="Leak reversal potential, mV")
 
 
-# Model unit for each HHCell field. Extracted values must arrive in exactly these units.
-HH_UNITS = {
-    "C_m": "uF/cm^2",
-    "gmax_Na": "mS/cm^2",
-    "gmax_K": "mS/cm^2",
-    "gmax_L": "mS/cm^2",
-    "E_Na": "mV",
-    "E_K": "mV",
-    "E_L": "mV",
+UNITS = {
+    "I_inj_amplitude": "uA/cm^2", "I_inj_delay": "ms", "I_inj_duration": "ms",
+    "vc_condVoltage": "mV", "vc_testVoltage": "mV", "vc_returnVoltage": "mV",
+    "vc_delay": "ms", "vc_duration": "ms", "t_n": "ms",
+    "gmax_Na": "mS/cm^2", "gmax_K": "mS/cm^2", "gmax_L": "mS/cm^2", 
+    "C_m": "uF/cm^2", "E_Na": "mV", "E_K": "mV", "E_L": "mV",
 }
-
-# Model unit for each protocol field a typed request can set.
-PROTOCOL_UNITS = {
-    "I_inj_amplitude": "uA/cm^2",
-    "I_inj_delay": "ms",
-    "I_inj_duration": "ms",
-    "t_n": "ms",
-}
-
 
 # --------------------------------------------------------------------------
 # Protocols
@@ -254,3 +242,32 @@ def to_hh_cell(extraction: PaperExtraction) -> tuple[HHCell, list[str]]:
     missing = [f for f in HHCell.model_fields if f not in values]
     marked = [n for n, ev in extraction.cell.items() if ev.status == "defaulted"]
     return HHCell(**values), missing + marked
+
+# --------------------------------------------------------------------------
+# Unit conversion: 
+# --------------------------------------------------------------------------
+
+class UnitError(ValueError):
+    pass
+
+ureg = pint.UnitRegistry()
+
+def to_canonical(name: str, raw) -> tuple[float, str | None]:
+    """to_canonical("I_inj_duration", "2 s") -> (2000.0, "I_inj_duration: 2 s -> 2000 ms")"""
+    target = UNITS[name]
+    try:
+        q = ureg.Quantity(str(raw).replace("cm2", "cm^2"))
+    except Exception:
+        raise UnitError(f"{name}: could not read '{raw}' as a number with a unit.") from None
+    if q.dimensionless:
+        raise UnitError(f"{name}: '{raw}' has no unit (expected {target}).")
+    if q.units == ureg.Unit(target):  # already in the right unit: leave the number untouched
+        return float(q.magnitude), None
+    try:
+        value = float(q.to(target).magnitude)
+    except pint.DimensionalityError:
+        msg = f"{name}: '{raw}' cannot be converted to {target}."
+        if (q / ureg.cm**2).check(ureg.Unit(target).dimensionality):
+            msg += " It looks like a total, not per cm^2: the value per cm^2 or the membrane area is needed."
+        raise UnitError(msg) from None
+    return value, f"{name}: {raw} -> {value:g} {target}"

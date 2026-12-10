@@ -1,8 +1,8 @@
 # HH simulator
 
-A classic Hodgkin-Huxley simulator that an LLM can run from a user's request (and, from stage 3, from a paper's parameters). The main entry point is `sim.ask`; the stage 1 command-line runner is described at the bottom. Needs `numpy`, `scipy`, `pydantic` (v2) and `matplotlib`. Run everything from `hh-tool-sim/`.
+A classic Hodgkin-Huxley simulator that an LLM can run from a user's request (and, from stage 3, from a paper's parameters). The main entry point is `sim.ask`; the stage 1 command-line runner is described at the bottom. Needs `numpy`, `scipy`, `pydantic` (v2), `pint` and `matplotlib`. Run everything from `hh-tool-sim/`.
 
-## Natural-language requests (stage 2)
+## Natural-language requests
 
 ```
 python -m sim.ask      # interactive chat
