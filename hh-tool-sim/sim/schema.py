@@ -63,6 +63,18 @@ UNITS = {
     "C_m": "uF/cm^2", "E_Na": "mV", "E_K": "mV", "E_L": "mV",
 }
 
+# Plain names for messages the model and the user read, so field names never appear in them.
+LABELS = {
+    "I_inj_amplitude": "pulse amplitude", "I_inj_delay": "pulse start", "I_inj_duration": "pulse duration",
+    "vc_condVoltage": "holding voltage before the step", "vc_testVoltage": "step voltage",
+    "vc_returnVoltage": "voltage after the step",
+    "vc_delay": "step start", "vc_duration": "step duration", "t_n": "total simulated time",
+    "gmax_Na": "maximum sodium conductance", "gmax_K": "maximum potassium conductance",
+    "gmax_L": "leak conductance",
+    "C_m": "membrane capacitance", "E_Na": "sodium reversal potential",
+    "E_K": "potassium reversal potential", "E_L": "leak reversal potential",
+}
+
 # --------------------------------------------------------------------------
 # Protocols
 #
@@ -214,7 +226,7 @@ def to_hh_cell(extraction: PaperExtraction) -> tuple[HHCell, list[str]]:
 
     Returns the cell and the list of fields that were defaulted: fields missing
     from the extraction, plus any the extraction itself marked "defaulted".
-    Raises ValueError for unknown fields or units that differ from HH_UNITS.
+    Raises ValueError for unknown fields or units that differ from UNITS.
 
     KNOWN ISSUE (resolve before stage B):
         Missing parameters fall back to the HHCell defaults, which are the
@@ -230,10 +242,10 @@ def to_hh_cell(extraction: PaperExtraction) -> tuple[HHCell, list[str]]:
 
     values = {}
     for name, ev in extraction.cell.items():
-        if ev.unit != HH_UNITS[name]:
+        if ev.unit != UNITS[name]:
             # TODO(stage B): unit conversion goes here
             raise ValueError(
-                f"{name}: unit '{ev.unit}' differs from model unit '{HH_UNITS[name]}' "
+                f"{name}: unit '{ev.unit}' differs from model unit '{UNITS[name]}' "
                 "(unit conversion not implemented)"
             )
         values[name] = ev.value
@@ -253,21 +265,29 @@ class UnitError(ValueError):
 ureg = pint.UnitRegistry()
 
 def to_canonical(name: str, raw) -> tuple[float, str | None]:
-    """to_canonical("I_inj_duration", "2 s") -> (2000.0, "I_inj_duration: 2 s -> 2000 ms")"""
-    target = UNITS[name]
+    """to_canonical("I_inj_duration", "2 s") -> (2000.0, "2000 ms (given as 2 s)")
+
+    The note is None if the value was already in the model's unit.
+    """
+    target, label = UNITS[name], LABELS[name]
+    # pint reads a comma as a thousands separator ("1,5 ms" -> 15 ms, silently). "1,500" is
+    # also ambiguous between conventions, so ask instead of guessing.
+    if "," in str(raw):
+        raise UnitError(f"{label}: '{raw}' contains a comma. Write the number without one, "
+                        f"e.g. 1.5 {target} or 1500 {target}.")
     try:
         q = ureg.Quantity(str(raw).replace("cm2", "cm^2"))
     except Exception:
-        raise UnitError(f"{name}: could not read '{raw}' as a number with a unit.") from None
+        raise UnitError(f"{label}: could not read '{raw}' as a number with a unit.") from None
     if q.dimensionless:
-        raise UnitError(f"{name}: '{raw}' has no unit (expected {target}).")
+        raise UnitError(f"{label}: '{raw}' has no unit (expected {target}).")
     if q.units == ureg.Unit(target):  # already in the right unit: leave the number untouched
         return float(q.magnitude), None
     try:
         value = float(q.to(target).magnitude)
     except pint.DimensionalityError:
-        msg = f"{name}: '{raw}' cannot be converted to {target}."
+        msg = f"{label}: '{raw}' cannot be converted to {target}."
         if (q / ureg.cm**2).check(ureg.Unit(target).dimensionality):
             msg += " It looks like a total, not per cm^2: the value per cm^2 or the membrane area is needed."
         raise UnitError(msg) from None
-    return value, f"{name}: {raw} -> {value:g} {target}"
+    return value, f"{value:g} {target} (given as {str(raw).strip()})"

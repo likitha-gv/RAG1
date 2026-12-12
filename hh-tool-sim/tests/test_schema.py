@@ -1,4 +1,5 @@
-"""Sanity limits on cell and protocol values (boundary values pass, just beyond fails).
+"""Sanity limits on cell and protocol values (boundary values pass, just beyond fails),
+and unit conversion of the values the model passes.
 
 Limits are imported from sim.schema so the tests follow any change there.
 """
@@ -8,7 +9,7 @@ from pydantic import ValidationError
 
 from sim.schema import (
     MAX_ABS_I_INJ, MAX_ABS_VOLTAGE, MAX_CONDUCTANCE, MAX_SAMPLES, MIN_PULSE_DURATION,
-    CurrentClamp, HHCell,
+    CurrentClamp, HHCell, UnitError, to_canonical,
 )
 
 
@@ -61,3 +62,22 @@ def test_non_finite_rejected(bad):
         HHCell(gmax_K=bad)
     with pytest.raises(ValidationError):
         iclamp(I_inj_amplitude=bad)
+
+
+def test_unit_error_uses_plain_name():
+    with pytest.raises(UnitError) as e:
+        to_canonical("I_inj_amplitude", "2 nA")
+    assert str(e.value).startswith("pulse amplitude:")
+    assert "I_inj" not in str(e.value)
+
+
+def test_conversion_note():
+    # Leading space as the model sometimes sends it: no double space in the note.
+    assert to_canonical("I_inj_duration", " 2 s") == (2000.0, "2000 ms (given as 2 s)")
+    assert to_canonical("I_inj_duration", "20 ms") == (20.0, None)  # no conversion, no note
+
+
+@pytest.mark.parametrize("bad", ["1,5 ms", "1,500 ms"])
+def test_comma_rejected(bad):
+    with pytest.raises(UnitError, match="comma"):
+        to_canonical("I_inj_duration", bad)

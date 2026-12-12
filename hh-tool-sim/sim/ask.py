@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from pydantic import ValidationError
 
-from sim.analysis import summarise
+from sim.analysis import present, summarise
 from sim.hh import simulate
 from sim.plot import plot
 from sim.schema import CurrentClamp, HHCell, VoltageClamp, UNITS, UnitError, to_canonical
@@ -31,23 +31,9 @@ PAPERS = sorted(p.stem for p in PAPER_DIR.glob("*.json"))  # names the model may
 PLOT_DIR = Path(__file__).resolve().parent.parent / "outputs"  # hh-tool-sim/outputs/
 T_N_TAIL = 50.0  # ms simulated after a pulse that would not otherwise fit (project choice)
 
-SYSTEM_PROMPT = f"""You help a researcher run Hodgkin-Huxley simulations.
-- When they ask for a simulation, call run_hh_simulation.
-- Available papers: {', '.join(PAPERS)}. If the user names one, set the paper argument to that name.
-- Pass only values the user stated. Leave everything else out. The tool fills in unstated values itself, so never ask the user for them, and never guess or state what they will be. If asked, say the result will list the values used.
-- Pass each value as a string with the number and unit exactly as the user wrote them (e.g. "2 s" stays "2 s"). Never convert, and never add a unit the user did not give. If there is no unit, pass the number alone; the tool will report.
-- When talking to the user, say "current clamp" and "voltage clamp", never "iclamp" or "vclamp". Use plain names for parameters too (e.g. "pulse duration", "potassium conductance"), not argument names like I_inj_duration or gmax_K.
-- If the tool reports a problem with a value or unit you passed, ask the user about that value only, and never guess a unit. Once they answer, run the simulation straight away without asking about anything else.
-- After the tool returns, explain the result in 2-4 sentences, using only numbers from the tool output.
-
-Reading a current clamp result ("output summary"):
-- It is split into three time windows: before_pulse, during_pulse and after_pulse. Each has its own spike count, mean rate (spikes divided by window length), mean_isi_ms (average time between spikes) and peak voltage. Never add them up or report one window's numbers as another's.
-- mean_isi_ms is null when a window has fewer than 2 spikes. That does not mean the cell was silent: check the spike count.
-- The effect of the pulse is during_pulse compared with before_pulse.
-- If before_pulse has spikes, the cell fired with no stimulus. Say so first, and do not say the pulse caused those spikes.
-- V_just_before_pulse_mV is the resting potential only if before_pulse has 0 spikes. Otherwise do not call it a resting potential.
-- If after_pulse has spikes, the cell kept firing after the stimulus ended. Say so.
-- If the user changed a cell parameter (see set_by_user), relate the result to that change."""
+SYSTEM_PROMPT = """You help a researcher run Hodgkin-Huxley simulations. When they ask for one, call run_hh_simulation.
+After a simulation, report its observations as they are. Do not explain causes or add conclusions.
+If asked why something happens, say you can run simulations but cannot explain causes yet."""
 
 
 @tool(parse_docstring=True)
@@ -67,18 +53,26 @@ def run_hh_simulation(
     gmax_K: str | None = None,
     gmax_L: str | None = None,
 ) -> str:
-    """Simulate a classic Hodgkin-Huxley squid giant axon membrane patch (HH 1952 model; values from the user, a named paper or HH 1952 defaults).
+    """Simulate a Hodgkin-Huxley squid giant axon membrane patch (HH 1952 model).
 
-    Current clamp ("iclamp"): inject a current pulse and record how the membrane voltage
-    responds (spikes, firing rate). Voltage clamp ("vclamp"): hold the voltage at set levels
-    and record the sodium and potassium currents.
+    iclamp (current clamp): inject a current pulse and record the voltage (spikes, firing rate).
+    vclamp (voltage clamp): step the voltage and record the sodium and potassium currents.
 
-    Give every value as a string: the number and unit exactly as the user wrote them.
-    Do not convert, and do not add a unit the user did not give.
+    Pass only values the user stated, each as a string with the number and unit exactly as
+    written (e.g. "2 s"). Do not convert or add units; if there is no unit, pass the number
+    alone and the tool will report it. Leave everything else out: the tool fills it in and
+    lists every value it used, so do not ask the user for those values or guess them.
+
+    Only mode argument is required. Every other argument is optional, because the tool has a default for
+    each one: call the tool with what the user gave, and never ask for the rest. Infer mode
+    from the request: a current to inject means iclamp; a voltage to hold or step to means vclamp.
+
+    Pass only values the user stated, each as a string with the number and unit exactly as
+    written (e.g. "2 s")
 
     Args:
-        mode: "iclamp" to inject current, "vclamp" to hold or step the voltage.
-        paper: Name of the paper whose parameters to use, only if the user named one. Values the user states override the paper's.
+        mode: "iclamp" (current clamp) or "vclamp" (voltage clamp).
+        paper: Only if the user named a paper. The user's values override the paper's.
         I_inj_amplitude: iclamp only. Pulse amplitude.
         I_inj_delay: iclamp only. When the pulse starts.
         I_inj_duration: iclamp only. How long the pulse lasts.
@@ -97,16 +91,19 @@ def run_hh_simulation(
     
     # Locals() here is the arguments passed (either cell conventions or experiment conventions). None = the user didn't say.
     raw = {k: v for k, v in locals().items() if v is not None and k not in ("mode", "paper")}
-    given, converted = {}, []
+    given, converted, errors = {}, {}, []
 
-    # unit check, conversion
-    try:
-        for name, value in raw.items():
+    # Unit check and conversion. Every value is checked, so all bad ones are reported at once.
+    for name, value in raw.items():
+        try:
             given[name], note = to_canonical(name, value)
-            if note:
-                converted.append(note)
-    except UnitError as e:
-        return f"Error: {e} Ask the user about this value; do not guess a unit."
+        except UnitError as e:
+            errors.append(str(e))
+            continue
+        if note:
+            converted[name] = note
+    if errors:
+        return f"Error: {' '.join(errors)} Ask the user about the value(s) above in one message, then call the tool again with all the original arguments, replacing the bad value(s) with the corrected one(s). "
     # Paper values (if a paper was named) sit under the user's: user > paper > schema default.
     # The paper's protocol is used only if it is the same mode as the request.
     from_paper = {}
@@ -162,20 +159,20 @@ def run_hh_simulation(
     return json.dumps({
         "mode": mode,
         "as_passed": raw,          # strings the model sent, before conversion
-        "converted": converted,    # e.g. "I_inj_duration: 2 s -> 2000 ms"
+        "converted": converted,    # e.g. {"I_inj_duration": "2000 ms (given as 2 s)"}
         "set_by_user": given,
         "from_paper": {"paper": paper, "values": from_paper} if paper else None,
         "computed": computed,
         "defaulted": [f for f in all_fields if f not in merged and f not in computed],
         "cell": cell.model_dump(),
         "protocol": protocol.model_dump(),
-        "output summary": summary,
+        "observations": present(summary, protocol),
     }, indent=2)
 
 
 TOOLS = {run_hh_simulation.name: run_hh_simulation}
 
-
+# Inner loop, currently does one round only, invoke -> run tools -> invoke and stop. Plain text model reply returns to main.
 def handle(text: str, llm, messages: list) -> None:
     """One user message: the model answers in text, or calls the tool and then explains the result.
 
@@ -183,7 +180,7 @@ def handle(text: str, llm, messages: list) -> None:
     ("can you convert it") see the earlier turns.
     """
     messages.append(HumanMessage(text))
-    ai = llm.invoke(messages)
+    ai = llm.invoke(messages) # AI message, either calls tool / if not returns to user
     messages.append(ai)
     if not ai.tool_calls:  # no simulation: a question, a unit query, a paper request
         print("[no tool call: model answered directly]")
@@ -204,6 +201,7 @@ def handle(text: str, llm, messages: list) -> None:
     print("\n" + final.content)
 
 
+# Outer loop, allows for turns with user, messages carries history between runs
 def main():
     # num_ctx: Ollama picks its default context window from available memory (4096 tokens on
     # this 16 GB machine according to ollama). Each simulation turn is ~700 tokens (the tool result alone is ~500),
